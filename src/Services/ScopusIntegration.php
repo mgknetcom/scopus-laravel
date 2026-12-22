@@ -2,6 +2,7 @@
 
 namespace Mgknetcom\Scopus\Services;
 
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Mgknetcom\Scopus\Actions\ImportSuggestion;
 use Mgknetcom\Scopus\Contracts\PublicationMatcher;
@@ -85,6 +86,19 @@ final class ScopusIntegration
                         ->first();
 
                     $reference = $this->matcher->match($profile, $summary);
+                    if ($reference !== null && $existing !== null && $this->isDecided($existing)) {
+                        // An administrator already imported or ignored this work: refresh
+                        // its metadata, but keep the recorded decision and its link.
+                        $existing->update(array_filter(
+                            Arr::except($summary->suggestionAttributes(), ['raw_payload']),
+                            fn (mixed $value): bool => $value !== null,
+                        ));
+                        $matched++;
+                        event(new WorkDiscovered($profile, $existing->refresh(), false));
+
+                        continue;
+                    }
+
                     if ($reference !== null) {
                         $suggestion = ScopusSuggestion::query()->updateOrCreate(
                             ['scopus_profile_id' => $profile->id, 'eid' => $summary->eid],
@@ -135,7 +149,7 @@ final class ScopusIntegration
                     if ($existing === null) {
                         $attributes['status'] = SuggestionStatus::Pending;
                         $suggestion = ScopusSuggestion::query()->create($attributes + ['scopus_profile_id' => $profile->id]);
-                        $this->autoImport($suggestion);
+                        $suggestion = $this->autoImport($suggestion);
                         $created++;
                     } else {
                         unset($attributes['raw_payload']);
@@ -212,10 +226,10 @@ final class ScopusIntegration
         event(new SyncFailed($profile, $run, $exception));
     }
 
-    private function autoImport(ScopusSuggestion $suggestion): void
+    private function autoImport(ScopusSuggestion $suggestion): ScopusSuggestion
     {
         if (! config('scopus-laravel.discovery.auto_import', false)) {
-            return;
+            return $suggestion;
         }
 
         try {
@@ -227,5 +241,12 @@ final class ScopusIntegration
                 'resolved_at' => now(),
             ]);
         }
+
+        return $suggestion->refresh();
+    }
+
+    private function isDecided(ScopusSuggestion $suggestion): bool
+    {
+        return in_array($suggestion->status, [SuggestionStatus::Imported, SuggestionStatus::Ignored], true);
     }
 }

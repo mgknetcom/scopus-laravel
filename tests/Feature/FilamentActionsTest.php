@@ -6,6 +6,7 @@ use Livewire\Livewire;
 use Mgknetcom\Scopus\Contracts\SuggestionImporter;
 use Mgknetcom\Scopus\Data\PublicationReference;
 use Mgknetcom\Scopus\Enums\SuggestionStatus;
+use Mgknetcom\Scopus\Filament\Resources\ScopusProfiles\Pages\CreateScopusProfile;
 use Mgknetcom\Scopus\Filament\Resources\ScopusProfiles\Pages\EditScopusProfile;
 use Mgknetcom\Scopus\Filament\Resources\ScopusProfiles\Pages\ListScopusProfiles;
 use Mgknetcom\Scopus\Filament\Resources\ScopusProfiles\ScopusProfileResource;
@@ -123,4 +124,92 @@ it('exposes the delete action on the profile edit page', function (): void {
 
     Livewire::test(EditScopusProfile::class, ['record' => $profile->getRouteKey()])
         ->assertActionExists('delete');
+});
+
+it('clears the stored error when a failed suggestion is reopened', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345620']);
+    $suggestion = ScopusSuggestion::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'eid' => '2-s2.0-filament-failed',
+        'title' => 'Failed work',
+        'mapped_type' => 'article',
+        'status' => 'failed',
+        'match_reason' => 'The requested Scopus record was not found.',
+        'discovered_at' => now(),
+        'resolved_at' => now(),
+    ]);
+
+    Livewire::test(ListScopusSuggestions::class)
+        ->assertActionHidden(TestAction::make('import')->table($suggestion))
+        ->assertActionHidden(TestAction::make('ignore')->table($suggestion))
+        ->callAction(TestAction::make('reopen')->table($suggestion));
+
+    $suggestion->refresh();
+    expect($suggestion->status)->toBe(SuggestionStatus::Pending)
+        ->and($suggestion->match_reason)->toBeNull()
+        ->and($suggestion->resolved_at)->toBeNull();
+});
+
+it('offers no record actions for an imported suggestion', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345621']);
+    $suggestion = ScopusSuggestion::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'eid' => '2-s2.0-filament-imported',
+        'title' => 'Imported work',
+        'mapped_type' => 'article',
+        'status' => 'imported',
+        'discovered_at' => now(),
+        'resolved_at' => now(),
+    ]);
+
+    Livewire::test(ListScopusSuggestions::class)
+        ->assertActionHidden(TestAction::make('import')->table($suggestion))
+        ->assertActionHidden(TestAction::make('ignore')->table($suggestion))
+        ->assertActionHidden(TestAction::make('reopen')->table($suggestion));
+});
+
+it('filters suggestions by status and counts pending ones per profile', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345622']);
+    $make = fn (string $eid, string $status) => ScopusSuggestion::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'eid' => $eid,
+        'title' => $eid,
+        'mapped_type' => 'article',
+        'status' => $status,
+        'discovered_at' => now(),
+    ]);
+    $pending = $make('2-s2.0-p1', 'pending');
+    $make('2-s2.0-p2', 'pending');
+    $ignored = $make('2-s2.0-i1', 'ignored');
+
+    Livewire::test(ListScopusSuggestions::class)
+        ->filterTable('status', 'ignored')
+        ->assertCanSeeTableRecords([$ignored])
+        ->assertCanNotSeeTableRecords([$pending]);
+
+    $counted = ScopusProfileResource::getEloquentQuery()->findOrFail($profile->id);
+
+    expect($counted)->toBeInstanceOf(ScopusProfile::class)
+        ->and($counted->getAttribute('pending_suggestions_count'))->toBe(2);
+});
+
+it('creates and validates profiles through the Filament form', function (): void {
+    ScopusProfile::query()->create(['author_id' => '57212345623']);
+
+    Livewire::test(CreateScopusProfile::class)
+        ->fillForm(['author_id' => '57212345623'])
+        ->call('create')
+        ->assertHasFormErrors(['author_id' => 'unique']);
+
+    Livewire::test(CreateScopusProfile::class)
+        ->fillForm(['author_id' => '123'])
+        ->call('create')
+        ->assertHasFormErrors(['author_id' => 'regex']);
+
+    Livewire::test(CreateScopusProfile::class)
+        ->fillForm(['author_id' => '57212345624'])
+        ->call('create')
+        ->assertHasNoFormErrors();
+
+    expect(ScopusProfile::query()->where('author_id', '57212345624')->exists())->toBeTrue();
 });

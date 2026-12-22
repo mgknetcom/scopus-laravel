@@ -171,17 +171,33 @@ final class ScopusApiClient
             return null;
         }
 
-        $header = trim((string) $response->header('Retry-After'));
-        if ($header === '') {
-            return null;
-        }
-
-        $seconds = ctype_digit($header)
-            ? (int) $header
-            : (($timestamp = strtotime($header)) === false ? null : max(0, $timestamp - time()));
+        $seconds = $this->retryAfterHeader(trim($response->header('Retry-After')))
+            ?? $this->rateLimitResetHeader(trim($response->header('X-RateLimit-Reset')));
 
         return $seconds === null
             ? null
             : min($seconds, max(1, (int) config('scopus-laravel.queue.max_retry_after', 3600)));
+    }
+
+    /** Retry-After is either a delay in seconds or an HTTP date. */
+    private function retryAfterHeader(string $header): ?int
+    {
+        if ($header === '') {
+            return null;
+        }
+
+        if (ctype_digit($header)) {
+            return (int) $header;
+        }
+
+        $timestamp = strtotime($header);
+
+        return $timestamp === false ? null : max(0, $timestamp - now()->getTimestamp());
+    }
+
+    /** Elsevier reports quota exhaustion with the reset time as a Unix timestamp. */
+    private function rateLimitResetHeader(string $header): ?int
+    {
+        return ctype_digit($header) ? max(0, (int) $header - now()->getTimestamp()) : null;
     }
 }

@@ -2,10 +2,12 @@
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Mgknetcom\Scopus\Exceptions\ScopusApiException;
 use Mgknetcom\Scopus\Exceptions\ScopusConfigurationException;
 use Mgknetcom\Scopus\Services\ScopusApiClient;
+use Mgknetcom\Scopus\Services\ScopusResponseMapper;
 
 it('paginates author works and removes duplicate EIDs', function (): void {
     config()->set('scopus-laravel.discovery.page_size', 2);
@@ -211,4 +213,67 @@ it('ignores malformed Retry-After values', function (): void {
     } catch (ScopusApiException $exception) {
         expect($exception->retryAfterSeconds)->toBeNull();
     }
+});
+
+it('falls back to the Elsevier quota reset time when Retry-After is absent', function (): void {
+    Carbon::setTestNow(now());
+    Http::fake(['*' => Http::response([], 429, ['X-RateLimit-Reset' => (string) (now()->getTimestamp() + 600)])]);
+
+    expect(fn () => app(ScopusApiClient::class)->fetchAuthorMetrics('57212345678'))
+        ->toThrow(fn (ScopusApiException $exception) => expect($exception->retryAfterSeconds)->toBe(600));
+});
+
+it('prefers Retry-After over the quota reset time and caps both', function (): void {
+    Carbon::setTestNow(now());
+    config()->set('scopus-laravel.queue.max_retry_after', 300);
+    Http::fake(['*' => Http::sequence()
+        ->push([], 429, ['Retry-After' => '30', 'X-RateLimit-Reset' => (string) (now()->getTimestamp() + 600)])
+        ->push([], 429, ['X-RateLimit-Reset' => (string) (now()->getTimestamp() + 7 * 86400)])
+        ->push([], 429, ['X-RateLimit-Reset' => (string) (now()->getTimestamp() - 10)])
+        ->push([], 429, ['X-RateLimit-Reset' => 'soon']),
+    ]);
+
+    $delays = [];
+    foreach (range(1, 4) as $attempt) {
+        try {
+            app(ScopusApiClient::class)->fetchAuthorMetrics('57212345678');
+        } catch (ScopusApiException $exception) {
+            $delays[] = $exception->retryAfterSeconds;
+        }
+    }
+
+    expect($delays)->toBe([30, 300, 0, null]);
+});
+
+it('ignores rate-limit headers on responses other than 429', function (): void {
+    Http::fake(['*' => Http::response([], 503, ['Retry-After' => '30', 'X-RateLimit-Reset' => (string) (now()->getTimestamp() + 60)])]);
+
+    expect(fn () => app(ScopusApiClient::class)->fetchAuthorMetrics('57212345678'))
+        ->toThrow(fn (ScopusApiException $exception) => expect($exception->retryAfterSeconds)->toBeNull()
+            ->and($exception->retryable)->toBeTrue());
+});
+
+it('sends the institution token only when configured and requests the META abstract view', function (): void {
+    Http::fake(['*' => Http::response(['abstracts-retrieval-response' => ['coredata' => []]])]);
+    config()->set('scopus-laravel.institution_token', null);
+
+    $summary = app(ScopusResponseMapper::class)
+        ->searchEntry(['eid' => '2-s2.0-85000000001', 'dc:title' => 'T']);
+    app(ScopusApiClient::class)->fetchAbstract($summary);
+
+    Http::assertSent(fn (Request $request): bool => ! $request->hasHeader('X-ELS-Insttoken')
+        && str_starts_with($request->url(), 'https://api.elsevier.com/content/abstract/eid/2-s2.0-85000000001?')
+        && $request['view'] === 'META');
+});
+
+it('collects every work across pages for the convenience fetcher', function (): void {
+    config()->set('scopus-laravel.discovery.page_size', 1);
+    Http::fake(['*' => Http::sequence()
+        ->push(['search-results' => ['opensearch:totalResults' => '2', 'entry' => [['eid' => '2-s2.0-a', 'dc:title' => 'A']]]])
+        ->push(['search-results' => ['opensearch:totalResults' => '2', 'entry' => [['eid' => '2-s2.0-b', 'dc:title' => 'B']]]]),
+    ]);
+
+    $eids = array_map(fn ($work) => $work->eid, app(ScopusApiClient::class)->fetchWorksByAuthor('57212345678'));
+
+    expect($eids)->toBe(['2-s2.0-a', '2-s2.0-b']);
 });

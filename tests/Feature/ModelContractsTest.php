@@ -1,6 +1,8 @@
 <?php
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Mgknetcom\Scopus\Contracts\SuggestionImporter;
 use Mgknetcom\Scopus\Enums\ScopusDocumentType;
@@ -88,4 +90,48 @@ it('the null importer explains the missing host integration', function (): void 
 
     expect(fn () => (new NullSuggestionImporter)->import($suggestion))
         ->toThrow(ScopusConfigurationException::class, 'Bind '.SuggestionImporter::class);
+});
+
+it('trims the Scopus author ID before saving', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => "  57212345720\n"]);
+
+    expect($profile->fresh()->author_id)->toBe('57212345720');
+});
+
+it('validates the owner again when it changes on an existing profile', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345721']);
+
+    expect(fn () => $profile->update(['owner_type' => ScopusProfile::class, 'owner_id' => 999999]))
+        ->toThrow(ValidationException::class, 'does not exist');
+});
+
+it('cascades profile deletion to suggestions and sync runs', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345722']);
+    ScopusSuggestion::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'eid' => '2-s2.0-cascade',
+        'title' => 'Cascade',
+        'mapped_type' => 'other',
+        'status' => 'pending',
+        'discovered_at' => now(),
+    ]);
+    ScopusSyncRun::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'operation' => 'profile',
+        'status' => 'success',
+        'started_at' => now(),
+    ]);
+
+    DB::statement('PRAGMA foreign_keys = ON');
+    $profile->delete();
+
+    expect(ScopusSuggestion::query()->count())->toBe(0)
+        ->and(ScopusSyncRun::query()->count())->toBe(0);
+});
+
+it('rejects a second profile for the same Scopus author', function (): void {
+    ScopusProfile::query()->create(['author_id' => '57212345723']);
+
+    expect(fn () => ScopusProfile::query()->create(['author_id' => ' 57212345723 ']))
+        ->toThrow(UniqueConstraintViolationException::class);
 });

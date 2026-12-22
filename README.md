@@ -31,6 +31,7 @@ SCOPUS_REQUESTS_PER_MINUTE=20
 SCOPUS_QUEUE=default
 SCOPUS_AUTO_IMPORT=false
 SCOPUS_MAX_RETRY_AFTER=3600
+SCOPUS_RETRY_FOR_MINUTES=360
 SCOPUS_SYNC_RUNS_RETENTION_DAYS=90
 SCOPUS_RESOLVED_RETENTION_DAYS=365
 SCOPUS_RAW_PAYLOAD_RETENTION_DAYS=30
@@ -219,9 +220,11 @@ Schedule::command('scopus:prune')->dailyAt('02:30');
 
 Run a Laravel queue worker. The package uses the configured queue connection/name and a shared Scopus rate limiter.
 
-Discovery stores a cursor after every completed result page. If Scopus returns a retryable error, the next queue attempt resumes at the last completed page. A `429` response with a `Retry-After` header releases the job for the requested delay, capped by `SCOPUS_MAX_RETRY_AFTER`.
+Discovery stores a cursor after every completed result page. If Scopus returns a retryable error, the next queue attempt resumes at the last completed page. A `429` response releases the job for the delay given by `Retry-After` (or, failing that, Elsevier's `X-RateLimit-Reset` timestamp), capped by `SCOPUS_MAX_RETRY_AFTER`.
 
-The prune command removes completed synchronization runs and resolved suggestions beyond their retention periods, and clears older raw API payloads. Use `--dry-run` before changing retention values.
+Jobs retry for up to `SCOPUS_RETRY_FOR_MINUTES` (default 360) instead of a fixed number of tries, so releases by the rate limiter or by a `429` do not use up attempts; a job still fails after three thrown errors. Errors that a retry cannot fix (rejected credentials, a missing record, a missing API key) fail the job at once instead of spending quota on retries.
+
+The prune command removes completed synchronization runs and matched or failed suggestions beyond their retention periods, and clears older raw API payloads. Imported and ignored suggestions are never pruned: they record an administrator's decision, and deleting one would make the next discovery offer the same work again. Use `--dry-run` before changing retention values.
 
 ## Events
 
@@ -250,7 +253,7 @@ The package dispatches Laravel events that host applications may listen to witho
 | Resumable discovery | Persists page progress and resumes after retryable failures instead of restarting a large author search |
 | Background processing | Dispatches unique queue jobs with configurable queue name, rate limiting and overlap protection |
 | Operational history | Records synchronization runs, status, counters and errors for troubleshooting and administration |
-| Data retention | Prunes old runs and resolved suggestions and clears raw payloads using configurable retention periods |
+| Data retention | Prunes old runs and matched or failed suggestions and clears raw payloads using configurable retention periods, keeping imported and ignored decisions |
 | Extension events | Emits events for successful profile sync, discovered works, imports and failures |
 | Resilient API mapping | Handles optional and missing response fields and raises explicit API or configuration exceptions |
 | Optional Filament administration | Provides profile and suggestion resources with filters, search and manual synchronization actions when Filament 5 is installed |
@@ -270,9 +273,12 @@ When showing Scopus citation counts publicly, the host application is responsibl
 
 ```bash
 composer install
-composer test
-composer pint
-composer stan
+composer check          # code style, static analysis and tests, as CI runs them
+composer test           # tests only
+composer format         # fix the code style
+composer test:coverage  # needs Xdebug or PCOV
 ```
 
 All HTTP tests use `Http::fake()` and must not call the live Elsevier API.
+
+CI runs the suite on Laravel 12 (PHP 8.3 with the lowest allowed dependencies, and PHP 8.4) and on Laravel 13 (PHP 8.4 to 8.6), plus static analysis, code style and a Composer security audit.

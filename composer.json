@@ -54,8 +54,15 @@
     },
     "scripts": {
         "test": "pest",
+        "test:coverage": "pest --coverage",
         "stan": "phpstan analyse --memory-limit=1G",
-        "pint": "pint --test"
+        "pint": "pint --test",
+        "format": "pint",
+        "check": [
+            "@pint",
+            "@stan",
+            "@test"
+        ]
     },
     "config": {
         "sort-packages": true,
@@ -64,5 +71,13 @@
         }
     },
     "minimum-stability": "stable",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "scripts-descriptions": {
+        "test": "Run the test suite.",
+        "test:coverage": "Run the test suite with a coverage report (requires Xdebug or PCOV).",
+        "stan": "Run static analysis.",
+        "pint": "Check the code style.",
+        "format": "Fix the code style.",
+        "check": "Run every check CI runs."
+    }
 }

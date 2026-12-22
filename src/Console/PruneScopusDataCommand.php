@@ -11,7 +11,7 @@ final class PruneScopusDataCommand extends Command
 {
     protected $signature = 'scopus:prune
         {--runs= : Delete completed sync runs older than this many days}
-        {--resolved= : Delete resolved suggestions older than this many days}
+        {--resolved= : Delete matched and failed suggestions resolved more than this many days ago}
         {--raw= : Clear raw payloads older than this many days}
         {--dry-run : Report matching rows without changing data}';
 
@@ -32,8 +32,11 @@ final class PruneScopusDataCommand extends Command
         $runs = ScopusSyncRun::query()
             ->whereNotNull('finished_at')
             ->where('finished_at', '<', now()->subDays($runsDays));
+        // Imported and ignored suggestions record an administrator's decision. Deleting
+        // one would let the next discovery offer the same work again as pending, so
+        // only rows that discovery can recreate faithfully (matched, failed) expire.
         $resolved = ScopusSuggestion::query()
-            ->whereNot('status', SuggestionStatus::Pending->value)
+            ->whereIn('status', [SuggestionStatus::Matched->value, SuggestionStatus::Failed->value])
             ->whereNotNull('resolved_at')
             ->where('resolved_at', '<', now()->subDays($resolvedDays));
         $raw = ScopusSuggestion::query()

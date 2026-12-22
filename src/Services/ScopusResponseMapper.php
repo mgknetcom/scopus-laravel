@@ -113,6 +113,7 @@ final class ScopusResponseMapper
         }
 
         $names = collect($authors)->filter(fn (mixed $author): bool => is_array($author))
+            ->values()
             ->map(function (array $author, int $index): ?string {
                 $surname = $this->string($author['surname'] ?? null);
                 $initials = $this->string($author['initials'] ?? null);
@@ -175,7 +176,7 @@ final class ScopusResponseMapper
             return null;
         }
 
-        $value = preg_replace('#^https?://(?:dx\.)?doi\.org/#i', '', $value) ?? $value;
+        $value = preg_replace('#^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)#i', '', $value) ?? $value;
 
         return str_starts_with(mb_strtolower($value), '10.') ? mb_strtolower($value) : null;
     }
@@ -189,7 +190,11 @@ final class ScopusResponseMapper
 
     private function year(mixed $value): ?int
     {
-        return preg_match('/(?:19|20)\d{2}/', (string) $value, $matches) === 1 ? (int) $matches[0] : null;
+        if (! is_scalar($value)) {
+            return null;
+        }
+
+        return preg_match('/(?<!\d)(?:1[89]|20)\d{2}(?!\d)/', (string) $value, $matches) === 1 ? (int) $matches[0] : null;
     }
 
     private function string(mixed $value): ?string

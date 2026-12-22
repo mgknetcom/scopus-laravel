@@ -30,11 +30,18 @@ final class DiscoverScopusWorksCommand extends Command
         }
 
         $profileId = $this->argument('profile');
+        $profileId = is_scalar($profileId) ? (string) $profileId : null;
         $ids = ScopusProfile::query()
             ->when($profileId !== null, fn ($query) => $query->whereKey($profileId))
             ->orderBy('id')
             ->limit($limit)
             ->pluck('id');
+
+        if ($profileId !== null && $ids->isEmpty()) {
+            $this->error("Scopus profile [{$profileId}] was not found.");
+
+            return self::FAILURE;
+        }
 
         $ids->each(fn (int $id) => DiscoverScopusWorks::dispatch($id));
         $this->info('Queued '.$ids->count().' Scopus publication discoveries.');

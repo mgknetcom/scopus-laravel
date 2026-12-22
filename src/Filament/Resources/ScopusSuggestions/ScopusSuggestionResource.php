@@ -99,6 +99,7 @@ final class ScopusSuggestionResource extends Resource
                     ->action(fn (ScopusSuggestion $record) => $record->update([
                         'status' => SuggestionStatus::Pending,
                         'resolved_at' => null,
+                        'match_reason' => null,
                     ])),
             ]);
     }

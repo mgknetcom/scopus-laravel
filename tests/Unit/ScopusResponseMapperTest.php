@@ -217,3 +217,57 @@ it('maps absent author metrics to safe defaults', function (): void {
         ->and($metrics->documentCount)->toBe(0)
         ->and($metrics->hIndex)->toBeNull();
 });
+
+it('normalizes DOI prefixes and case', function (string $raw, ?string $expected): void {
+    $work = (new ScopusResponseMapper)->searchEntry(['eid' => '2-s2.0-1', 'dc:title' => 'T', 'prism:doi' => $raw]);
+
+    expect($work->doi)->toBe($expected);
+})->with([
+    'bare' => ['10.1000/ABC', '10.1000/abc'],
+    'https resolver' => ['https://doi.org/10.1000/abc', '10.1000/abc'],
+    'legacy dx resolver' => ['http://dx.doi.org/10.1000/abc', '10.1000/abc'],
+    'doi: scheme' => ['doi:10.1000/abc', '10.1000/abc'],
+    'doi: scheme with space' => ['DOI: 10.1000/abc', '10.1000/abc'],
+    'not a DOI' => ['urn:isbn:123', null],
+]);
+
+it('extracts a standalone four-digit year and ignores non-scalar values', function (mixed $coverDate, ?int $expected): void {
+    $work = (new ScopusResponseMapper)->searchEntry(['eid' => '2-s2.0-1', 'dc:title' => 'T', 'prism:coverDate' => $coverDate]);
+
+    expect($work->year)->toBe($expected);
+})->with([
+    'ISO date' => ['2019-05-01', 2019],
+    'nineteenth century' => ['1895-01-01', 1895],
+    'integer' => [2021, 2021],
+    'part of a longer number' => ['120245', null],
+    'array' => [['2020'], null],
+    'missing' => [null, null],
+]);
+
+it('keeps the first well-formed author surname-first when earlier entries are malformed', function (): void {
+    $summary = (new ScopusResponseMapper)->searchEntry(['eid' => '2-s2.0-1', 'dc:title' => 'T']);
+
+    $work = (new ScopusResponseMapper)->abstract([
+        'abstracts-retrieval-response' => [
+            'authors' => ['author' => [
+                'not an author',
+                ['surname' => 'Petrova', 'initials' => 'M.'],
+                ['surname' => 'Georgiev', 'initials' => 'G.'],
+            ]],
+        ],
+    ], $summary);
+
+    expect($work->authors)->toBe('Petrova, M., G. Georgiev');
+});
+
+it('maps a single author object that is not wrapped in a list', function (): void {
+    $summary = (new ScopusResponseMapper)->searchEntry(['eid' => '2-s2.0-1', 'dc:title' => 'T']);
+
+    $work = (new ScopusResponseMapper)->abstract([
+        'abstracts-retrieval-response' => [
+            'authors' => ['author' => ['ce:indexed-name' => 'Solo A.']],
+        ],
+    ], $summary);
+
+    expect($work->authors)->toBe('Solo A.');
+});

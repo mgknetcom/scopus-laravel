@@ -36,6 +36,9 @@ return [
         'name' => env('SCOPUS_QUEUE', 'default'),
         'requests_per_minute' => (int) env('SCOPUS_REQUESTS_PER_MINUTE', 20),
         'max_retry_after' => (int) env('SCOPUS_MAX_RETRY_AFTER', 3600),
+        // Jobs keep retrying (rate-limit releases included) for this long, and
+        // fail early after three thrown exceptions.
+        'retry_for_minutes' => (int) env('SCOPUS_RETRY_FOR_MINUTES', 360),
     ],
 
     'retention' => [

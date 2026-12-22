@@ -6,3 +6,6 @@ parameters:
         - src
         - tests
     level: 7
+    excludePaths:
+        # Pest arch() expectation chains are resolved at runtime.
+        - tests/ArchTest.php

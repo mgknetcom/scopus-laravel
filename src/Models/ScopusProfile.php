@@ -48,6 +48,17 @@ class ScopusProfile extends Model
     protected static function booted(): void
     {
         static::saving(function (self $profile): void {
+            $authorId = $profile->getAttribute('author_id');
+            if (is_string($authorId)) {
+                $profile->setAttribute('author_id', trim($authorId));
+            }
+
+            // Synchronization saves the profile many times per run. Validate the owner
+            // only when it changes, so a later-deleted owner never breaks a sync.
+            if ($profile->exists && ! $profile->isDirty(['owner_type', 'owner_id'])) {
+                return;
+            }
+
             if (blank($profile->owner_type) && blank($profile->owner_id)) {
                 return;
             }

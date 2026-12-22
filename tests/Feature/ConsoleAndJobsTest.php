@@ -162,7 +162,7 @@ it('reports prune candidates in dry-run mode without deleting them', function ()
         'eid' => '2-s2.0-prune-dry',
         'title' => 'Resolved work',
         'mapped_type' => 'other',
-        'status' => 'ignored',
+        'status' => 'failed',
         'raw_payload' => ['stored' => true],
         'discovered_at' => now()->subDays(400),
         'resolved_at' => now()->subDays(400),
@@ -202,7 +202,7 @@ it('prunes expired package data while keeping recent and pending records', funct
         'eid' => '2-s2.0-resolved',
         'title' => 'Old resolved work',
         'mapped_type' => 'other',
-        'status' => 'ignored',
+        'status' => 'matched',
         'discovered_at' => now()->subDays(400),
         'resolved_at' => now()->subDays(400),
     ]);
@@ -215,4 +215,69 @@ it('prunes expired package data while keeping recent and pending records', funct
         ->and(ScopusSyncRun::query()->count())->toBe(0)
         ->and(ScopusSuggestion::query()->count())->toBe(1)
         ->and($pending->fresh()->raw_payload)->toBeNull();
+});
+
+it('fails clearly when an explicitly selected profile does not exist', function (string $command): void {
+    Bus::fake();
+
+    expect(Artisan::call($command, ['profile' => 999999]))->toBe(1)
+        ->and(Artisan::output())->toContain('Scopus profile [999999] was not found');
+
+    Bus::assertNothingDispatched();
+})->with(['scopus:profiles:sync', 'scopus:works:discover']);
+
+it('respects the profile limit and queues profiles in a stable order', function (): void {
+    Bus::fake();
+    $profiles = collect(range(0, 3))->map(fn (int $i) => ScopusProfile::query()->create(['author_id' => '5721234570'.$i]));
+
+    expect(Artisan::call('scopus:works:discover', ['--limit' => 2]))->toBe(0)
+        ->and(Artisan::output())->toContain('Queued 2 Scopus publication discoveries');
+
+    Bus::assertDispatchedTimes(DiscoverScopusWorks::class, 2);
+    Bus::assertDispatched(DiscoverScopusWorks::class, fn (DiscoverScopusWorks $job): bool => $job->profileId === $profiles[0]->id);
+    Bus::assertDispatched(DiscoverScopusWorks::class, fn (DiscoverScopusWorks $job): bool => $job->profileId === $profiles[1]->id);
+});
+
+it('queues every profile with --stale=0 and rejects a negative staleness', function (): void {
+    Bus::fake();
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345710']);
+    $profile->forceFill(['last_synced_at' => now()->subMinute()])->save();
+
+    expect(Artisan::call('scopus:profiles:sync', ['--stale' => 0]))->toBe(0)
+        ->and(Artisan::call('scopus:profiles:sync', ['--stale' => -1]))->toBe(1);
+
+    Bus::assertDispatchedTimes(SyncScopusProfile::class, 1);
+});
+
+it('never prunes imported or ignored suggestions, however old', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345711']);
+    foreach (['pending', 'imported', 'ignored', 'matched', 'failed'] as $status) {
+        ScopusSuggestion::query()->create([
+            'scopus_profile_id' => $profile->id,
+            'eid' => '2-s2.0-old-'.$status,
+            'title' => 'Old '.$status,
+            'mapped_type' => 'other',
+            'status' => $status,
+            'discovered_at' => now()->subYears(5),
+            'resolved_at' => $status === 'pending' ? null : now()->subYears(5),
+        ]);
+    }
+
+    expect(Artisan::call('scopus:prune', ['--resolved' => 0]))->toBe(0)
+        ->and(Artisan::output())->toContain('2 resolved suggestions')
+        ->and(ScopusSuggestion::query()->orderBy('status')->pluck('status')->map->value->all())
+        ->toBe(['ignored', 'imported', 'pending']);
+});
+
+it('keeps unfinished sync runs when pruning', function (): void {
+    $profile = ScopusProfile::query()->create(['author_id' => '57212345712']);
+    ScopusSyncRun::query()->create([
+        'scopus_profile_id' => $profile->id,
+        'operation' => 'discovery',
+        'status' => 'running',
+        'started_at' => now()->subYear(),
+    ]);
+
+    expect(Artisan::call('scopus:prune', ['--runs' => 0]))->toBe(0)
+        ->and(ScopusSyncRun::query()->count())->toBe(1);
 });
